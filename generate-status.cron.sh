@@ -5,11 +5,19 @@
 # Example: ./run_generator.sh http://127.0.0.1:9650 /var/www/html/camino-status
 # Example crontab entry (every 5 minutes):
 # */5 * * * * /path/to/run_generator.sh http://127.0.0.1:9650 /var/www/html/camino-status
+#
+# This script:
+# - Creates a temporary directory for generation (avoids collisions)
+# - Runs the generator.py script
+# - Copies files to target only if generation succeeds
+# - Cleans up the temporary directory after completion
+# - Logs all operations to /var/log/generator-cron.log
 
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GENERATOR_SCRIPT="${SCRIPT_DIR}/generator.py"
-OUT_DIR="${SCRIPT_DIR}/out"
+TEMP_DIR=""  # Will be set to a random temp directory
+OUT_DIR=""   # Will be set to the actual temp output directory
 LOG_FILE="/var/log/generator-cron.log"
 LOG_DIR="$(dirname "$LOG_FILE")"
 
@@ -75,6 +83,31 @@ log_message() {
     fi
 }
 
+# Function to create temporary directory
+create_temp_dir() {
+    # Try to use mktemp if available
+    if command -v mktemp &> /dev/null; then
+        TEMP_DIR=$(mktemp -d -t camino-gen-XXXXXX 2>/dev/null) || {
+            # Fallback if mktemp fails
+            TEMP_DIR="/tmp/camino-gen-$-$(date +%s)-$RANDOM"
+            mkdir -p "$TEMP_DIR"
+        }
+    else
+        # Manual temp directory creation if mktemp is not available
+        TEMP_DIR="/tmp/camino-gen-$-$(date +%s)-$RANDOM"
+        mkdir -p "$TEMP_DIR"
+    fi
+    
+    if [ ! -d "$TEMP_DIR" ]; then
+        log_message "ERROR" "Failed to create temporary directory"
+        exit 1
+    fi
+    
+    OUT_DIR="$TEMP_DIR/out"
+    log_message "INFO" "Created temporary directory: $TEMP_DIR"
+    log_message "INFO" "Output directory: $OUT_DIR"
+}
+
 # Function to check dependencies
 check_dependencies() {
     local missing_deps=()
@@ -104,14 +137,7 @@ check_dependencies() {
 # Function to run the generator
 run_generator() {
     log_message "INFO" "Starting generator with API URL: $API_URL"
-    log_message "INFO" "Output directory: $OUT_DIR"
     log_message "INFO" "Target directory: $TARGET_DIR"
-    
-    # Clean up old output directory if it exists
-    if [ -d "$OUT_DIR" ]; then
-        log_message "INFO" "Cleaning up old output directory"
-        rm -rf "$OUT_DIR"
-    fi
     
     # Run the generator script
     cd "$SCRIPT_DIR"
@@ -163,11 +189,11 @@ copy_files() {
     
     # Copy files using rsync if available, otherwise use cp
     if command -v rsync &> /dev/null; then
-        log_message "INFO" "Copying files using rsync to: $TARGET_DIR"
+        log_message "INFO" "Copying files using rsync from $OUT_DIR to $TARGET_DIR"
         rsync -av --delete "$OUT_DIR/" "$TARGET_DIR/" >> "$LOG_FILE" 2>&1
         local copy_exit_code=$?
     else
-        log_message "INFO" "Copying files using cp to: $TARGET_DIR"
+        log_message "INFO" "Copying files using cp from $OUT_DIR to $TARGET_DIR"
         cp -r "$OUT_DIR"/* "$TARGET_DIR/" 2>&1 | while IFS= read -r line; do
             log_message "COPY" "$line"
         done
@@ -175,7 +201,7 @@ copy_files() {
     fi
     
     if [ $copy_exit_code -eq 0 ]; then
-        log_message "SUCCESS" "Files copied successfully to $TARGET_DIR"
+        log_message "SUCCESS" "Files copied successfully from $OUT_DIR to $TARGET_DIR"
         
         # Set appropriate permissions for web server
         if [ -d "$TARGET_DIR" ]; then
@@ -186,16 +212,24 @@ copy_files() {
         
         return 0
     else
-        log_message "ERROR" "Failed to copy files to target directory"
+        log_message "ERROR" "Failed to copy files from $OUT_DIR to $TARGET_DIR"
         return 1
     fi
 }
 
 # Function to clean up
 cleanup() {
-    if [ -d "$OUT_DIR" ] && [ "$KEEP_OUTPUT" != "true" ]; then
-        log_message "INFO" "Cleaning up output directory"
-        rm -rf "$OUT_DIR"
+    if [ -n "$TEMP_DIR" ] && [ -d "$TEMP_DIR" ]; then
+        # Safety check: only remove if it's really in a temp location
+        case "$TEMP_DIR" in
+            /tmp/camino-gen-*|/var/tmp/camino-gen-*)
+                log_message "INFO" "Cleaning up temporary directory: $TEMP_DIR"
+                rm -rf "$TEMP_DIR"
+                ;;
+            *)
+                log_message "WARNING" "Skipping cleanup of non-temp directory: $TEMP_DIR"
+                ;;
+        esac
     fi
 }
 
@@ -205,6 +239,9 @@ main() {
     
     # Check dependencies
     check_dependencies
+    
+    # Create temporary directory
+    create_temp_dir
     
     # Run the generator
     if run_generator; then
@@ -227,7 +264,7 @@ main() {
 }
 
 # Trap to ensure cleanup on script termination
-trap cleanup EXIT INT TERM
+trap 'cleanup' EXIT INT TERM HUP
 
 # Run main function
 main
