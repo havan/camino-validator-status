@@ -246,8 +246,14 @@ class CaminoWebsiteGenerator:
             logger.error(f"Error fetching peers: {e}")
             return []
 
-    def generate_html(self, validators: List[Dict], peers: List[Dict]) -> str:
+    def generate_html(self, validators: List[Dict], peers: List[Dict], network_name: str) -> str:
         """Generate HTML content"""
+        
+        # Format network name for display
+        display_network_name = network_name.capitalize()
+        
+        # Add special styling for testnet
+        network_class = "network-testnet" if network_name.lower() in ["columbus", "testnet"] else "network-mainnet"
         
         # Create a map of node IDs to versions from peers
         peer_versions = {peer.get('nodeID'): peer.get('version', 'N/A') for peer in peers}
@@ -276,12 +282,13 @@ class CaminoWebsiteGenerator:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Camino Network Status</title>
+    <title>{display_network_name} Network Status - Camino</title>
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
     <header>
-        <h1>Camino Network Status</h1>
+        <h1>{display_network_name} Network Status</h1>
+        <div class="network-badge {network_class}">{display_network_name} Network</div>
         <p>Last updated: <span id="utc-time">{timestamp}</span> | <span id="local-time">Loading local time...</span></p>
         <button id="theme-toggle" class="theme-toggle" aria-label="Toggle theme">
             <span class="theme-icon">🌙</span>
@@ -446,6 +453,8 @@ class CaminoWebsiteGenerator:
             peer_rows.append(row)
         
         return html_template.format(
+            display_network_name=display_network_name,
+            network_class=network_class,
             timestamp=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
             validator_count=len(validators),
             online_count=online_count,
@@ -542,6 +551,39 @@ header p {
     font-size: 1.1rem;
 }
 
+.network-badge {
+    display: inline-block;
+    background: var(--bg-gradient-start);
+    color: white;
+    padding: 0.5rem 1rem;
+    border-radius: 20px;
+    font-weight: 600;
+    font-size: 1rem;
+    margin: 0.5rem 0 1rem 0;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.network-badge.network-testnet {
+    background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+}
+
+.network-badge.network-mainnet {
+    background: linear-gradient(135deg, var(--bg-gradient-start) 0%, var(--bg-gradient-end) 100%);
+}
+
+[data-theme="dark"] .network-badge {
+    background: var(--link-color);
+}
+
+[data-theme="dark"] .network-badge.network-testnet {
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+}
+
+[data-theme="dark"] .network-badge.network-mainnet {
+    background: linear-gradient(135deg, var(--link-color) 0%, var(--link-hover-color) 100%);
+}
+
 /* Link styling for better visibility */
 a {
     color: var(--link-color);
@@ -583,6 +625,7 @@ a:visited {
     align-items: center;
     justify-content: center;
     transition: transform 0.3s ease;
+    z-index: 10;
 }
 
 .theme-toggle:hover {
@@ -1083,7 +1126,8 @@ function refreshData() {
         # Create output directory
         self.create_output_directory()
         
-        # Test connectivity first
+        # Test connectivity and get network name
+        network_name = "Unknown"
         try:
             logger.info("Testing API connectivity...")
             test_response = self.session.post(f"{self.base_url}/ext/info", 
@@ -1091,8 +1135,11 @@ function refreshData() {
                                             timeout=10)
             test_response.raise_for_status()
             network_info = test_response.json()
-            if "result" in network_info:
-                logger.info(f"Connected to network: {network_info['result'].get('networkName', 'Unknown')}")
+            if "result" in network_info and "networkName" in network_info["result"]:
+                network_name = network_info["result"]["networkName"]
+                logger.info(f"Connected to network: {network_name}")
+            else:
+                logger.warning("Could not determine network name")
         except Exception as e:
             logger.error(f"Failed to connect to Camino node at {self.base_url}: {e}")
             print(f"Error: Cannot connect to Camino node at {self.base_url}")
@@ -1112,7 +1159,7 @@ function refreshData() {
             return False
         
         # Generate content
-        html_content = self.generate_html(validators, peers)
+        html_content = self.generate_html(validators, peers, network_name)
         css_content = self.generate_css()
         js_content = self.generate_js()
         
@@ -1120,6 +1167,7 @@ function refreshData() {
         self.save_files(html_content, css_content, js_content)
         
         logger.info(f"Website generated successfully in {self.output_dir}/")
+        logger.info(f"Network: {network_name}")
         logger.info(f"Found {len(validators)} validators and {len(peers)} peers")
         return True
 
